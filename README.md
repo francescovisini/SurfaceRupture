@@ -31,6 +31,8 @@ For the default MATLAB setup:
 
 The release script processes all rank-1 events by default, automatically detects geographic versus projected input coordinates, writes results to `BSR_RESULTS`, and uses a maximum artificial-gap length of 15 km. Maximum-gap sensitivity runs are disabled by default; enabling them repeats the full workflow for the listed `maxGapValues_m` and creates separate `gap_*` output folders.
 
+The standard MATLAB v1.0.2 release uses `maxGap_m = 15000` and leaves `runMaxGapSensitivity = false`. Sensitivity runs are a separate, optional analysis; they are not part of the default production run.
+
 ---
 
 ## 1. What the software does
@@ -314,8 +316,6 @@ Artificial connections are densified in the simplified MATLAB output, so `AlongB
 The recommended defaults are the values used during method development. **For a first run, do not change them.**
 
 ## 6.1 Parameters visible in the QGIS tool
-
-The standard MATLAB v1.0.2 release uses `maxGap_m = 15000` and leaves `runMaxGapSensitivity = false`. Sensitivity runs are a separate, optional analysis; they are not part of the default production run.
 
 ### Maximum artificial connection distance (m) — default `15000`
 
