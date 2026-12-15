@@ -1,0 +1,7 @@
+MaxGap_m,EventsExpected,Complete,Partial,NoPath,OtherOrUnclassified
+500,50,17,17,16,0
+1000,50,23,17,10,0
+2000,50,32,12,6,0
+5000,50,38,8,4,0
+10000,50,47,3,0,0
+15000,50,48,2,0,0

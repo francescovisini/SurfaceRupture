@@ -33,6 +33,16 @@ The release script processes all rank-1 events by default, automatically detects
 
 The standard MATLAB v1.0.2 release uses `maxGap_m = 15000` and leaves `runMaxGapSensitivity = false`. Sensitivity runs are a separate, optional analysis; they are not part of the default production run.
 
+## Maximum-gap sensitivity data
+
+The compact files below provide the event-level sensitivity results and a figure for quick review. The event table contains 300 records (50 earthquakes evaluated at six maximum-gap thresholds from 0.5 to 15 km); the outcome table gives the complete/partial/no-path counts by threshold.
+
+- [Event-level sensitivity data (CSV)](Supplementary_Data_S1_maxGap_sensitivity.csv)
+- [Outcome counts by threshold (CSV)](BSR_sensitivity_outcomes.csv)
+- [Sensitivity figure (PNG, grayscale)](BSR_maxGap_sensitivity_figure_grayscale.png)
+
+The complete run folders and detailed diagnostics are intended for the full results archive, separate from the source repository.
+
 ---
 
 ## 1. What the software does
