@@ -41,7 +41,7 @@ The compact files below provide the event-level sensitivity results and a figure
 - [Outcome counts by threshold (CSV)](BSR_sensitivity_outcomes.csv)
 - [Sensitivity figure (PNG, grayscale)](BSR_maxGap_sensitivity_figure_grayscale.png)
 
-The complete run folders and detailed diagnostics are intended for the full results archive, separate from the source repository.
+The complete run folders and detailed diagnostics are available in the [full results archive (ZIP; dmax = 15 km)](https://github.com/francescovisini/SurfaceRupture/releases/download/results-maxgap-15km/BSR_results_Dmax15km_2026_SRL_paper.zip), attached to the [GitHub Release](https://github.com/francescovisini/SurfaceRupture/releases/tag/results-maxgap-15km). The compact CSV files and figure above remain available directly in this repository.
 
 ---
 
