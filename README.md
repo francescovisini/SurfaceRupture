@@ -1,17 +1,19 @@
 # Backbone Surface Rupture (BSR)
 
-**Current release:** MATLAB v1.0.2 (`build_BackboneSurfaceRupture_V1_02.m`) · QGIS Processing tool v1.0.2 (`BackboneSurfaceRupture_QGIS_v1_02.zip`)
+**Current release:** MATLAB v1.0.3 (`build_BackboneSurfaceRupture_V1_03.m`) · QGIS Processing tool v1.0.3 (`BackboneSurfaceRupture_QGIS_v1_03.zip`)
 
-**Reference:** Visini (2026), manuscript under review.
+**Reference:** Visini (2026), revised manuscript under review at *Seismological Research Letters* (publication details pending).
+
+**Reference environment:** MATLAB R2025b with Mapping Toolbox; Parallel Computing Toolbox optional (serial fallback). QGIS compatibility documented in the manuscript: 3.28. The v1.0.3 MATLAB solver adds quality diagnostics and length accounting; it does not claim independent geological validation.
 
 The **Backbone Surface Rupture (BSR)** software reconstructs one continuous, ordered representation of a principal surface rupture from mapped **principal-fault traces**.
 
-The method is not restricted to a specific database. **SURE 2.0 rank-1 traces are the reference application used in Visini (2026)**, but the QGIS implementation can operate on any polyline dataset in which the principal rupture traces can be identified.
+The method is not restricted to a specific database. **SURE 2.0 Rank-1 traces are the reference application used in Visini (2026)**, but the QGIS implementation can operate on any polyline dataset in which the principal rupture traces can be identified.
 
 Two implementations are provided:
 
-- **MATLAB reference implementation (v1.0.2)** — the research implementation used for method development, validation, diagnostics, and manuscript results.
-- **QGIS Processing tool (v1.0.2)** — a user-facing implementation that runs directly on a polyline layer.
+- **MATLAB reference implementation (v1.0.3)** — the reference solver used for the revised manuscript results, with automated quality diagnostics and length-accounting exports.
+- **QGIS Processing tool (v1.0.3)** — a user-facing implementation that runs directly on a polyline layer.
 
 The BSR is not a replacement for the complete rupture map. It is a **derived geometric object** that follows observed principal-fault traces whenever possible and uses explicit straight artificial connections only where required to preserve continuity.
 
@@ -21,27 +23,27 @@ The BSR is not a replacement for the complete rupture map. It is a **derived geo
 
 ## Current release and MATLAB setup
 
-Use the MATLAB v1.0.2 script and QGIS v1.0.2 package named above for the current workflow. The repository retains earlier v1.0.1 files as legacy snapshots; use those only to reproduce older runs.
+Use the MATLAB v1.0.3 script and QGIS v1.0.3 package named above for the current workflow. Earlier versions should be retrieved from repository history when needed to reproduce legacy runs.
 
 For the default MATLAB setup:
 
 1. Extract the repository files into one folder.
 2. Extract `SURE-main.zip` beside the MATLAB script so that the shapefile is available at `SURE-main/SURE2.0_ruptures/SURE2.0_ruptures.shp`.
-3. Open `build_BackboneSurfaceRupture_V1_02.m` in MATLAB and run it. The script requires the Mapping Toolbox. The optional `Table_SURE.xlsx` file supplies event metadata; the reconstruction can run without it.
+3. Open `build_BackboneSurfaceRupture_V1_03.m` in MATLAB and run it. The script requires the Mapping Toolbox. An optional `Table_SURE.xlsx` file (not currently included in this repository) supplies event metadata; the reconstruction can run without it.
 
 The release script processes all rank-1 events by default, automatically detects geographic versus projected input coordinates, writes results to `BSR_RESULTS`, and uses a maximum artificial-gap length of 15 km. Maximum-gap sensitivity runs are disabled by default; enabling them repeats the full workflow for the listed `maxGapValues_m` and creates separate `gap_*` output folders.
 
-The standard MATLAB v1.0.2 release uses `maxGap_m = 15000` and leaves `runMaxGapSensitivity = false`. Sensitivity runs are a separate, optional analysis; they are not part of the default production run.
+The standard MATLAB v1.0.3 release uses `maxGap_m = 15000` and leaves `runMaxGapSensitivity = false`. Sensitivity runs are a separate, optional analysis; they are not part of the default production run.
 
 ## Maximum-gap sensitivity data
 
 The compact files below provide the event-level sensitivity results and a figure for quick review. The event table contains 300 records (50 earthquakes evaluated at six maximum-gap thresholds from 0.5 to 15 km); the outcome table gives the complete/partial/no-path counts by threshold.
 
-- [Event-level sensitivity data (CSV)](Supplementary_Data_S1_maxGap_sensitivity.csv)
-- [Outcome counts by threshold (CSV)](BSR_sensitivity_outcomes.csv)
-- [Sensitivity figure (PNG, grayscale)](BSR_maxGap_sensitivity_figure_grayscale.png)
+- [Event-level sensitivity data (CSV)](OUTPUTS_BSR2026paper/Supplementary_Data_S1_maxGap_sensitivity_v1_0_3.csv)
+- [Outcome counts by threshold (CSV)](OUTPUTS_BSR2026paper/BSR_sensitivity_outcomes.csv)
+- [Sensitivity figure (PNG, grayscale)](OUTPUTS_BSR2026paper/BSR_maxGap_sensitivity_figure_grayscale.png)
 
-The complete run folders and detailed diagnostics are available in the [full results archive (ZIP; dmax = 15 km)](https://github.com/francescovisini/SurfaceRupture/releases/download/results-maxgap-15km/BSR_results_Dmax15km_2026_SRL_paper.zip), attached to the [GitHub Release](https://github.com/francescovisini/SurfaceRupture/releases/tag/results-maxgap-15km). The compact CSV files and figure above remain available directly in this repository.
+The 15-km output archive is not currently available as a published GitHub Release asset. A draft Release named `Results BSR v1.03 dmax = 15 km` exists, but drafts are not public and currently have no attached assets. Until it is published and the archive is uploaded, rely on the committed compact supplementary files; do not cite an unavailable archive as publicly downloadable.
 
 ---
 
@@ -103,7 +105,7 @@ For the QGIS tool, the input requires:
 
 The QGIS field names are not fixed: the user selects the appropriate column from the interface.
 
-The MATLAB reference implementation now supports the same general input logic. The event field, principal-fault classification field, and principal-fault value are defined in the user settings. For SURE 2.0, the reference settings are `IdE` and `Comp_rank = 1`; for other datasets, these can be replaced by the corresponding field and value (for example, `Class = Main`). If the input already contains only principal-fault traces, the classification filter can be disabled.
+The MATLAB reference implementation supports the same general input logic. The event field, principal-fault classification field, and principal-fault value are defined in the user settings. For SURE 2.0, the reference settings are `IdE` and `Comp_rank = 1`; for other datasets, these can be replaced by the corresponding field and value (for example, `Class = Main`). If the input already contains only principal-fault traces, the classification filter can be disabled.
 
 ## 3.2 Selecting the principal-fault traces in QGIS
 
@@ -178,7 +180,7 @@ where `R = 6371008.8 m` and angular differences are expressed in radians. The QG
 
 # 4. QGIS tool — quick start
 
-Install the current `BackboneSurfaceRupture_QGIS_v1_02.zip` from **Plugins → Manage and Install Plugins → Install from ZIP**. Avoid the v1.0.1 ZIP for new work.
+Install the current `BackboneSurfaceRupture_QGIS_v1_03.zip` from **Plugins → Manage and Install Plugins → Install from ZIP**. Avoid the v1.0.1 ZIP for new work.
 
 After installation, the algorithm is found at:
 
@@ -232,7 +234,7 @@ Typical attributes:
 | `max_gap_m` | Length of the longest artificial connection. |
 | `total_gap_` | Sum of all artificial-connection lengths. |
 | `extent_cov` | Fraction of the global rupture extent represented by the BSR. A value near `1` means the path reaches both ends. |
-| `confidence` | Qualitative reconstruction-confidence class (A–D). |
+| `confidence` | Observational-support class (A–D), not geological confidence or probability. |
 | `geom_flag` | Diagnostic geometry flag (for example, `OK` or `LOW_TRACE_COVERAGE`). |
 
 ### B. Artificial connections
@@ -321,7 +323,7 @@ Artificial connections are densified in the simplified MATLAB output, so `AlongB
 
 ---
 
-# 6. Parameters explained "for dummies"
+# 6. Parameters explained
 
 The recommended defaults are the values used during method development. **For a first run, do not change them.**
 
@@ -483,9 +485,9 @@ A lower-priority criterion cannot compensate for a clearly worse higher-priority
 
 ---
 
-# 8. Reconstruction confidence
+# 8. Observational support, completion status, and candidate uniqueness
 
-The confidence class summarizes **observational support for the selected BSR**. It is assigned after the preferred BSR has been selected and therefore does not control path optimization.
+The A–D class summarizes observational support for the selected BSR, using the fraction of total BSR length supported by observed principal-fault TRACE geometry (`F = L_observed_TRACE / L_BSR`). It is assigned after selection and does not control path optimization. It is distinct from network coverage used for ranking (`C = L_observed_TRACE / L_principal_network`).
 
 It is not a probability and is not a statement that the reconstruction is "right" or "wrong".
 
@@ -493,12 +495,12 @@ General interpretation:
 
 | Class | Interpretation |
 |---|---|
-| **A** | Reconstruction strongly supported by observed principal-fault geometry, with absent or very limited inferred continuity. |
-| **B** | Good observational support with moderate inferred continuity. |
-| **C** | Substantial inferred continuity is required because observations are fragmented or contain longer gaps. |
-| **D** | The available principal-fault geometry provides comparatively weak or competing support for a unique backbone. |
+| **A** | `F >= 0.90`: very high observed TRACE support. |
+| **B** | `0.75 <= F < 0.90`: moderate-to-high observed TRACE support. |
+| **C** | `0.60 <= F < 0.75`: lower observed TRACE support. |
+| **D** | `F < 0.60`: low observed TRACE support. |
 
-Always interpret confidence together with the event map, trace coverage, gap statistics, and global extent.
+Interpret A–D together with reconstruction status (`COMPLETE`, `PARTIAL`, `NO_PATH`), competitive-pool candidate uniqueness (`UNIQUE_WITHIN_COMPETITIVE_POOL`, `AMBIGUOUS`, or `NOT_EVALUATED`), event maps, gap diagnostics, and maxGap sensitivity. Neither A–D nor candidate uniqueness establishes geological correctness.
 
 ---
 
@@ -522,7 +524,7 @@ Useful warning signs:
 | Very high `n_gaps` | The mapped principal rupture is composed of many short fragments. |
 | Very long `max_gap_m` | A large unmapped interval is required to preserve continuity. Inspect it visually. |
 | Nonzero backtracking | The selected route locally opposes the dominant start-to-end progression. |
-| Low confidence | The selected geometry is less strongly supported by the available principal-fault observations; it is not automatically incorrect. |
+| Low observational support | A smaller share of the BSR follows observed principal-fault geometry; it is not automatically incorrect. |
 
 Always inspect the map together with the numerical metrics.
 
@@ -533,14 +535,14 @@ Always inspect the map together with the numerical metrics.
 
 The software is distributed under the **MIT License**.
 
-The MIT License permits free use, modification, redistribution, and commercial use provided that the copyright and license notice are retained.
+The MIT License permits free use, modification, redistribution, and commercial use provided that the copyright and license notice are retained. The repository's `LICENSE` file covers original software and documentation; verify the separate terms and attribution of any included third-party data, such as `SURE-main.zip`, before redistribution.
 
 Scientific users are requested to cite the publication describing the method. Provisional citation:
 
 ```text
-Visini (2026), Backbone Surface Rupture: a vector framework for
+Visini, F. (2026). Backbone Surface Rupture: a vector framework for
 reconstructing the principal surface rupture from mapped principal-fault traces.
-Manuscript under review.
+Seismological Research Letters, revised manuscript under review (bibliographic details pending).
 ```
 
 The final journal citation and DOI will replace this provisional reference after publication.
@@ -550,4 +552,4 @@ The final journal citation and DOI will replace this provisional reference after
 
 # 11. AI-assisted development disclosure
 
-Generative AI was used to assist with code implementation,  debugging, documentation, and preparation of the MATLAB and Python/QGIS codes. Methodology, algorithm design, parameter selection, validation, and interpretation are under the responsibility of the author.
+Generative AI was used to assist with code implementation, debugging, documentation, and preparation of the MATLAB and Python/QGIS codes. Methodology, algorithm design, parameter selection, validation, and interpretation are under the responsibility of the author.
