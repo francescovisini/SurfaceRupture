@@ -1,9 +1,23 @@
 %% =========================================================================
-%  BUILD_BACKBONESURFACERUPTURE
+%  BUILD_BACKBONESURFACERUPTURE (v1.0.3)
 %
 %  Backbone Surface Rupture (BSR) Reconstruction Tool
 %  Vector-graph framework for reconstructing a continuous, ordered principal
 %  surface rupture from mapped principal-fault traces.
+%
+%  Release v1.0.3 (tested in MATLAB R2025b):
+%  - Preserves the exact v1.0.2 vector-graph reconstruction and ranking solver;
+%  - Integrates automated A-D observational-support classes (FractionOnTRACE),
+%    independent ReconstructionStatus (COMPLETE / PARTIAL / NO_PATH),
+%    two-stage competitive-pool CandidateUniqueness
+%    (UNIQUE_WITHIN_COMPETITIVE_POOL / AMBIGUOUS), non-destructive GAP-TRACE
+%    intersection auditing, and FailureModes diagnostics;
+%  - Exports explicit inferred-length decomposition (observed TRACE, explicit
+%    GAP, synthetic pre-merge TRACE, residual junctions, and implicit joins);
+%  - Fixes fallback-bridge EdgeID accounting (non-geometric audit fix);
+%  - Distinguishes observed vs. synthetic pre-merge TRACE segments in figures;
+%  - Logs NO_PATH and INVALID_INPUT runs into BSR_summary.csv and
+%    BSR_quality_classes.csv with uniform NaN LengthBalancePass.
 %
 %  QUICK START
 %  -----------
@@ -31,7 +45,7 @@
 %       above 'maximumAllowedTurn_deg');
 %    6) Ranks valid candidate paths lexicographically by:
 %         (1) global rupture extent completion,
-%         (2) observed principal-trace coverage,
+%         (2) network observed principal-trace coverage (L_TRACE / L_Rank1,net),
 %         (3) minimum number of artificial connections,
 %         (4) minimum maximum artificial connection length,
 %         (5) minimum total artificial connection length,
@@ -69,7 +83,13 @@
 %                                  Sub-tolerance join and length accounting.
 %  - BSR_IdE_<ID>.png / .fig       Diagnostic map of the selected BSR.
 %  - BSR_IdE_<ID>.mat              Full MATLAB workspace structures.
-%  - <outDir>/BSR_summary.csv      Global summary table across all events.
+%  - <outDir>/BSR_summary.csv      Global summary table across all events
+%                                  (including NO_PATH runs).
+%  - <outDir>/BSR_quality_classes.csv
+%                                  Reviewer-facing quality diagnostics table
+%                                  (ObservationalSupport_AD, ReconstructionStatus,
+%                                  CandidateUniqueness, FailureModes, and full
+%                                  length-accounting decomposition).
 %
 %  LICENSE & CITATION
 %  ------------------
@@ -78,7 +98,7 @@
 %  this methodology or software in scientific publications.
 % =========================================================================
 
-clear;
+clearvars -except BSR_EXTERNAL_OVERRIDE;
 clc;
 close all;
 
@@ -251,6 +271,7 @@ useFragmentedTracePremerge             = true;
 fragmentedTracePremergeMinParts        = 1000;
 fragmentedTracePremergeDistance_m      = 10;
 fragmentedTracePremergeMaximumTurn_deg = 30;
+useSyntheticObservedBoundaryExits      = true;
 
 % If standard search finds zero valid paths and endpoints are disconnected,
 % add minimal conservative bridges across disconnected components.
@@ -385,6 +406,7 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
     fprintf('============================================================\n');
 
     summaryRows = {};
+    qualityRows = {};
 
     for ie = 1:numel(eventIDs)
 
@@ -398,6 +420,8 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
         PFraw = Rall(idx);
 
         if isempty(PFraw)
+            [summaryRows,qualityRows] = appendInvalidInputRows( ...
+                summaryRows,qualityRows,eventID,eventInfo,"NO_PRINCIPAL_FEATURES");
             warning('Event %s: no principal-fault features.',eventTag);
             continue;
         end
@@ -409,6 +433,8 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
         original = extractPolylineParts(PFraw);
 
         if isempty(original)
+            [summaryRows,qualityRows] = appendInvalidInputRows( ...
+                summaryRows,qualityRows,eventID,eventInfo,"NO_VALID_GEOMETRY");
             warning('Event %s: no valid geometry.',eventTag);
             continue;
         end
@@ -443,6 +469,8 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
         original = original(valid);
 
         if isempty(original)
+            [summaryRows,qualityRows] = appendInvalidInputRows( ...
+                summaryRows,qualityRows,eventID,eventInfo,"ALL_PARTS_DEGENERATE");
             warning('Event %s: all rank-1 parts are degenerate.',eventTag);
             continue;
         end
@@ -455,6 +483,8 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
             minimumCleanFeatureLength_m);
 
         if isempty(original)
+            [summaryRows,qualityRows] = appendInvalidInputRows( ...
+                summaryRows,qualityRows,eventID,eventInfo,"EMPTY_AFTER_CLEANING");
             warning('Event %s: preprocessing removed all rank-1 parts.',eventTag);
             continue;
         end
@@ -551,10 +581,12 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
         nodes.IsSignificantExit = identifySignificantExitNodes( ...
             nodes,significantVertexRecords,nodeSnapTolerance_m);
 
-        % Boundaries between synthetic pre-merge segments and observed
-        % TRACE segments are valid exit/attachment locations.
-        nodes.IsSignificantExit = nodes.IsSignificantExit | ...
-            identifySyntheticObservedBoundaryNodes(nodes,traceEdges);
+        % Optional: treat boundaries between synthetic pre-merge segments and
+        % observed TRACE segments as additional exit/attachment locations.
+        if useSyntheticObservedBoundaryExits
+            nodes.IsSignificantExit = nodes.IsSignificantExit | ...
+                identifySyntheticObservedBoundaryNodes(nodes,traceEdges);
+        end
 
         % Dynamic junction projections are valid attachment/exit nodes.
         nodes.IsSignificantExit = nodes.IsSignificantExit | ...
@@ -973,15 +1005,18 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
                         gapEdges = concatenateEdgeTables(gapEdges,extraGapEdges);
                     end
 
+                    fallbackBaseID = height(existingEdges) + ...
+                        height(gapEdges) - fallbackEdgesAdded;
+
                     if ~isempty(uniqueFallbackAudit)
                         uniqueFallbackAudit.EdgeID = ...
-                            height(existingEdges) + (1:nUniqueFallbackEdges)';
+                            fallbackBaseID + (1:nUniqueFallbackEdges)';
                         uniqueFallbackAudit.BridgeType = ...
                             repmat("UNIQUE_CLOSE_TRACE",nUniqueFallbackEdges,1);
                     end
                     if ~isempty(minimalFallbackAudit)
                         minimalFallbackAudit.EdgeID = ...
-                            height(existingEdges) + nUniqueFallbackEdges + ...
+                            fallbackBaseID + nUniqueFallbackEdges + ...
                             (1:nMinimalFallbackEdges)';
                         minimalFallbackAudit.BridgeType = ...
                             repmat("MINIMAL_COMPONENT",nMinimalFallbackEdges,1);
@@ -1200,6 +1235,57 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
                     'but not sufficient for a valid direction-constrained BSR.\n']);
                 fclose(fdiag);
             end
+            % Record NO_PATH event in global summary and quality tables so
+            % multi-threshold runs account for 100% of requested events.
+            infoRow = eventInfo(string(eventInfo.IdE) == string(eventID),:);
+            mwNoPath = NaN;
+            kinNoPath = "";
+            nameNoPath = "";
+            if ~isempty(infoRow)
+                mwNoPath = infoRow.Mw(1);
+                kinNoPath = infoRow.Kinematics(1);
+                nameNoPath = infoRow.Name(1);
+            end
+
+            noPathFailureModes = buildFailureModesFlags( ...
+                "NO_PATH",NaN,NaN,NaN,NaN,NaN, ...
+                double(fallbackUsed),0,NaN,"NO_PATH","NOT_EVALUATED",NaN);
+
+            summaryRows(end+1,:) = { ...
+                eventID,nameNoPath,mwNoPath,kinNoPath, ...
+                numel(original),height(traceEdges),height(nodes), ...
+                height(junctionRecords),totalObservedLength_m, ...
+                nSignificantExitNodes,significantExitFraction, ...
+                adaptiveAttachmentsRequested,adaptiveAttachmentsEnabled, ...
+                adaptiveAttachmentsSkipReason, ...
+                adaptiveTraceStats.NodesAdded,adaptiveTraceStats.ConnectorsAdded, ...
+                estimatedGapConnectionsBeforeAdaptive, ...
+                NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN, ...
+                NaN,NaN,NaN,NaN,NaN,NaN,NaN,false,NaN, ...
+                "NOT_EVALUATED","NOT_EVALUATED","NO_PATH", ...
+                "NOT_EVALUATED",noPathFailureModes,"NO_PATH", ...
+                NaN,NaN,NaN, ...
+                fallbackUsed,fallbackEdgesAdded, ...
+                directionRelaxedFallbackUsed, ...
+                componentsBeforeFallback,nPhysicalComponents, ...
+                0,0, ...
+                NaN,NaN,NaN,NaN,NaN,NaN, ...
+                NaN,NaN,NaN,NaN,NaN,NaN,NaN, ...
+                NaN,NaN,NaN,NaN, ...
+                0,0,0,0,0, ...
+                "NO_PATH",0,0,0,NaN,"",NaN,NaN,NaN,NaN,0}; %#ok<AGROW>
+
+            qualityRows(end+1,:) = { ...
+                eventID,string(eventID),nameNoPath, ...
+                "NOT_EVALUATED","NO_PATH","NOT_EVALUATED", ...
+                noPathFailureModes,NaN,NaN, ...
+                NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN, ...
+                NaN,NaN,NaN,NaN,NaN,NaN, ...
+                double(fallbackUsed),0,NaN,"NO_PATH", ...
+                "NO_PATH",0,0,0,NaN,NaN,"", ...
+                NaN,NaN,NaN,NaN,0, ...
+                0,0,0,0,0,"FRACTION_ON_TRACE_ONLY"}; %#ok<AGROW>
+
             warning('Event %s: no valid dynamic path found.',eventTag);
             continue;
         end
@@ -1366,17 +1452,28 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
                 eventTag,balanceTolerance_m);
         end
 
-        [reconstructionConfidence,geometryFlag] = ...
-            assignReconstructionConfidence( ...
-                best.GlobalExtentCoverage, ...
-                best.Coverage, ...
-                fractionOnRank1, ...
-                best.MaximumGap_m, ...
-                best.BacktrackingFraction);
+        if best.GlobalExtentCoverage >= minimumGlobalExtentForCompletion || ...
+                best.ReachesGlobalEndpoints
+            reconstructionStatus = "COMPLETE";
+        else
+            reconstructionStatus = "PARTIAL";
+        end
 
-        best.ReconstructionConfidence = reconstructionConfidence;
-        best.GeometryFlag = geometryFlag;
-        best.FractionOnRank1 = fractionOnRank1;
+        observationalSupportClass = assignObservationalSupportClass( ...
+            fractionOnRank1,reconstructionStatus);
+
+        if best.Coverage < 0.50
+            geometryFlag = "LOW_TRACE_COVERAGE";
+        else
+            geometryFlag = "OK";
+        end
+
+        gapIntersectionAudit = auditGapTraceIntersections( ...
+            allEdges,best.DirectedEdgeStates,gapTraceIntersectionTolerance_m);
+
+        uniquenessDiag = assessCandidateUniquenessInMemory( ...
+            candidates,allEdges,best.CandidateID, ...
+            minimumGlobalExtentForCompletion);
 
         fallbackEdgesUsedInBSR = 0;
         fallbackLengthUsedInBSR_m = 0;
@@ -1390,6 +1487,44 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
                 fallbackEdgesUsedInBSR,fallbackEdgesAdded, ...
                 fallbackLengthUsedInBSR_m);
         end
+
+        failureModes = buildFailureModesFlags( ...
+            reconstructionStatus,fractionOnRank1, ...
+            best.GlobalExtentCoverage,best.Coverage, ...
+            best.MaximumGap_m,best.BacktrackingFraction, ...
+            double(fallbackUsed),fallbackEdgesUsedInBSR, ...
+            double(lengthBalancePass),geometryFlag, ...
+            uniquenessDiag.CandidateUniqueness, ...
+            gapIntersectionAudit.AnyGapCrossesMappedTrace);
+
+        % Keep ReconstructionConfidence synchronized with ObservationalSupport_AD
+        % for backward compatibility with downstream tools.
+        reconstructionConfidence = observationalSupportClass;
+
+        best.ObservationalSupport_AD  = observationalSupportClass;
+        best.ReconstructionConfidence = reconstructionConfidence;
+        best.ReconstructionStatus     = reconstructionStatus;
+        best.CandidateUniqueness      = uniquenessDiag.CandidateUniqueness;
+        best.FailureModes             = failureModes;
+        best.GeometryFlag             = geometryFlag;
+        best.FractionOnRank1          = fractionOnRank1;
+        best.LengthDecomposition      = struct( ...
+            'ObservedTraceLength_m',BSR.GraphTraceLength_m, ...
+            'ExplicitGapLength_m',BSR.GraphExplicitGapLength_m, ...
+            'SyntheticPremergeTraceLength_m',BSR.GraphSyntheticTraceLength_m, ...
+            'ResidualJunctionLength_m',BSR.GraphResidualJunctionLength_m, ...
+            'ImplicitJoinLength_m',BSR.ImplicitJoinLength_m, ...
+            'ExportedInferredLength_m',BSR.ExportedInferredLength_m, ...
+            'ExportedPolylineLength_m',BSR.LengthWithGaps_m);
+
+        fprintf(['  Diagnostics: support=%s (TRACE=%.2f%%) | status=%s | ', ...
+                 'uniqueness=%s (pool=%d, distinct=%d) | flags=%s\n'], ...
+            observationalSupportClass,100*fractionOnRank1, ...
+            reconstructionStatus,uniquenessDiag.CandidateUniqueness, ...
+            uniquenessDiag.NCompetitiveCandidates, ...
+            uniquenessDiag.NDistinctCompetitivePaths,failureModes);
+
+
 
         %% ----------------------------------------------------------------
         % Export event tables, figures, and MAT archive.
@@ -1456,6 +1591,8 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
 
         LengthAudit = table( ...
             eventID,BSR.GraphPathLength_m,BSR.GraphTraceLength_m, ...
+            BSR.GraphExplicitGapLength_m,BSR.GraphSyntheticTraceLength_m, ...
+            BSR.GraphResidualJunctionLength_m, ...
             BSR.GraphNonTraceLength_m,BSR.LengthWithGaps_m, ...
             BSR.TraceLength_m,BSR.ExportedInferredLength_m, ...
             BSR.ImplicitJoinCount,BSR.ImplicitJoinLength_m, ...
@@ -1463,7 +1600,9 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
             BSR.TraceLengthBalanceResidual_m, ...
             balanceTolerance_m,lengthBalancePass, ...
             'VariableNames',{'IdE','GraphPathLength_m', ...
-            'GraphTraceLength_m','GraphNonTraceLength_m', ...
+            'GraphTraceLength_m','ExplicitGapLength_m', ...
+            'SyntheticPremergeTraceLength_m','ResidualJunctionLength_m', ...
+            'GraphNonTraceLength_m', ...
             'ExportedPolylineLength_m','ExportedTraceLength_m', ...
             'ExportedInferredLength_m','ImplicitJoinCount', ...
             'ImplicitJoinLength_m','MaximumImplicitJoin_m', ...
@@ -1508,20 +1647,20 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
             fullfile(eventDir,sprintf('BSR_selection_IdE_%s.txt',eventTag)), ...
             eventTag,best,selectionLog);
 
-        % Diagnostic figures
+        % Diagnostic figures (gray layer uses pre-merge observed traces)
         makeBSRDiagnosticFigure( ...
-            original,nodes,allEdges,best,eventTag,eventDir);
+            originalBeforeFragmentMerge,nodes,allEdges,best,eventTag,eventDir);
 
         if saveTravelTimeScenarioFigures
             makeTravelTimeScenarioFigures( ...
-                original,nodes,allEdges,candidates, ...
+                originalBeforeFragmentMerge,nodes,allEdges,candidates, ...
                 travelTimeScenarios,eventTag,eventDir, ...
                 lon0,lat0,isGeographic,selectionSettings);
         end
 
         if numberCandidateFigures > 0
             makeDynamicCandidateFigures( ...
-                original,nodes,allEdges,candidates,eventTag,eventDir, ...
+                originalBeforeFragmentMerge,nodes,allEdges,candidates,eventTag,eventDir, ...
                 numberCandidateFigures);
         end
 
@@ -1545,6 +1684,8 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
             'adaptiveAttachmentsRequested','adaptiveAttachmentsEnabled', ...
             'adaptiveAttachmentsSkipReason','adaptiveTraceStats', ...
             'paretoSummary', ...
+            'observationalSupportClass','reconstructionStatus', ...
+            'uniquenessDiag','gapIntersectionAudit','failureModes', ...
             'lon0','lat0','isGeographic');
 
         % Append global summary row
@@ -1575,7 +1716,9 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
             BSR.TraceLength_m,BSR.LengthWithGaps_m, ...
             BSR.TotalLengthUsed_m,best.GlobalExtentCoverage, ...
             best.ReachesGlobalEndpoints,fractionOnRank1, ...
-            reconstructionConfidence,geometryFlag, ...
+            observationalSupportClass,reconstructionConfidence, ...
+            reconstructionStatus,uniquenessDiag.CandidateUniqueness, ...
+            failureModes,geometryFlag, ...
             nConvertedJunctions,selectedBeforeExport.FiniteJunctionLength_m, ...
             nInsertedAssemblyGaps, ...
             fallbackUsed,fallbackEdgesAdded, ...
@@ -1583,19 +1726,67 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
             componentsBeforeFallback,nPhysicalComponents, ...
             fallbackEdgesUsedInBSR,fallbackLengthUsedInBSR_m, ...
             BSR.GraphPathLength_m,BSR.GraphTraceLength_m, ...
-            BSR.GraphNonTraceLength_m, ...
+            BSR.GraphExplicitGapLength_m,BSR.GraphSyntheticTraceLength_m, ...
+            BSR.GraphResidualJunctionLength_m,BSR.GraphNonTraceLength_m, ...
             BSR.ImplicitJoinCount,BSR.ImplicitJoinLength_m, ...
             BSR.MaximumImplicitJoin_m,BSR.LengthBalanceResidual_m, ...
             BSR.TraceLengthBalanceResidual_m, ...
-            BSR.ExportedInferredLength_m,lengthBalancePass, ...
+            BSR.ExportedInferredLength_m,double(lengthBalancePass), ...
             nTraceAuditNotUsed, ...
             nTraceAuditPartiallyUsed, ...
             nTraceAuditCompletelyUsed, ...
-            nTraceAuditIntersect};
+            nTraceAuditIntersect, ...
+            gapIntersectionAudit.NGapsChecked, ...
+            gapIntersectionAudit.NGapsIntersectingMappedTrace, ...
+            gapIntersectionAudit.NGapIntersections, ...
+            gapIntersectionAudit.NGapNonEndpointIntersections, ...
+            gapIntersectionAudit.AnyGapCrossesMappedTrace, ...
+            uniquenessDiag.CandidateUniquenessBasis, ...
+            uniquenessDiag.NPrimaryEquivalentCandidates, ...
+            uniquenessDiag.NCompetitiveCandidates, ...
+            uniquenessDiag.NDistinctCompetitivePaths, ...
+            uniquenessDiag.SelectedCandidateRank, ...
+            uniquenessDiag.CompetitiveCandidateRanks, ...
+            uniquenessDiag.MaxHausdorffToSelected_m, ...
+            uniquenessDiag.MinOverlapWithSelected, ...
+            uniquenessDiag.MaxAbsoluteLengthDifference_m, ...
+            uniquenessDiag.MaxAbsoluteLengthBias_percent, ...
+            uniquenessDiag.NGeometriesCompared}; %#ok<AGROW>
+
+        qualityRows(end+1,:) = { ...
+            eventID,string(eventID),eventName, ...
+            observationalSupportClass,reconstructionStatus, ...
+            uniquenessDiag.CandidateUniqueness,failureModes, ...
+            fractionOnRank1,1 - fractionOnRank1, ...
+            BSR.GraphTraceLength_m,BSR.LengthWithGaps_m, ...
+            BSR.ExportedInferredLength_m,BSR.GraphExplicitGapLength_m, ...
+            BSR.GraphSyntheticTraceLength_m,BSR.GraphResidualJunctionLength_m, ...
+            BSR.ImplicitJoinLength_m,BSR.GraphPathLength_m, ...
+            best.GlobalExtentCoverage,best.Coverage, ...
+            best.MaximumGap_m,best.NumberArtificialGaps,best.TotalGap_m, ...
+            best.BacktrackingFraction,double(fallbackUsed), ...
+            fallbackEdgesUsedInBSR,double(lengthBalancePass),geometryFlag, ...
+            uniquenessDiag.CandidateUniquenessBasis, ...
+            uniquenessDiag.NPrimaryEquivalentCandidates, ...
+            uniquenessDiag.NCompetitiveCandidates, ...
+            uniquenessDiag.NDistinctCompetitivePaths, ...
+            best.CandidateID,uniquenessDiag.SelectedCandidateRank, ...
+            uniquenessDiag.CompetitiveCandidateRanks, ...
+            uniquenessDiag.MaxHausdorffToSelected_m, ...
+            uniquenessDiag.MinOverlapWithSelected, ...
+            uniquenessDiag.MaxAbsoluteLengthDifference_m, ...
+            uniquenessDiag.MaxAbsoluteLengthBias_percent, ...
+            uniquenessDiag.NGeometriesCompared, ...
+            gapIntersectionAudit.NGapsChecked, ...
+            gapIntersectionAudit.NGapsIntersectingMappedTrace, ...
+            gapIntersectionAudit.NGapIntersections, ...
+            gapIntersectionAudit.NGapNonEndpointIntersections, ...
+            gapIntersectionAudit.AnyGapCrossesMappedTrace, ...
+            "FRACTION_ON_TRACE_ONLY"}; %#ok<AGROW>
     end
 
     %% =====================================================================
-    %  GLOBAL SUMMARY TABLE
+    %  GLOBAL SUMMARY & QUALITY DIAGNOSTICS TABLES
     % =====================================================================
 
     if ~isempty(summaryRows)
@@ -1615,22 +1806,60 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
             'CandidateID','CandidateRank','BSR_TraceLength_m', ...
             'BSR_LengthWithGaps_m','BSR_LengthUsed_m', ...
             'GlobalExtentCoverage','ReachesGlobalEndpoints', ...
-            'FractionOnRank1','ReconstructionConfidence','GeometryFlag', ...
+            'FractionOnRank1','ObservationalSupport_AD', ...
+            'ReconstructionConfidence','ReconstructionStatus', ...
+            'CandidateUniqueness','FailureModes','GeometryFlag', ...
             'NConvertedJunctions','ConvertedJunctionLength_m', ...
             'NInsertedAssemblyGaps', ...
             'FallbackUsed','FallbackEdgesAdded', ...
             'DirectionRelaxedFallbackUsed', ...
             'ComponentsBeforeFallback','ComponentsAfterFallback', ...
             'FallbackEdgesUsedInBSR','FallbackLengthUsedInBSR_m', ...
-            'GraphPathLength_m','GraphTraceLength_m','GraphNonTraceLength_m', ...
+            'GraphPathLength_m','GraphTraceLength_m', ...
+            'ExplicitGapLength_m','SyntheticPremergeTraceLength_m', ...
+            'ResidualJunctionLength_m','GraphNonTraceLength_m', ...
             'ImplicitJoinCount','ImplicitJoinLength_m', ...
             'MaximumImplicitJoin_m','LengthBalanceResidual_m', ...
             'TraceLengthBalanceResidual_m','ExportedInferredLength_m', ...
             'LengthBalancePass','NTraceAuditNotUsed', ...
             'NTraceAuditPartiallyUsed','NTraceAuditCompletelyUsed', ...
-            'NTraceAuditIntersect'});
+            'NTraceAuditIntersect', ...
+            'NGapsChecked','NGapsIntersectingMappedTrace', ...
+            'NGapIntersections','NGapNonEndpointIntersections', ...
+            'AnyGapCrossesMappedTrace', ...
+            'CandidateUniquenessBasis','NPrimaryEquivalentCandidates', ...
+            'NCompetitiveCandidates','NDistinctCompetitivePaths', ...
+            'SelectedCandidateRank','CompetitiveCandidateRanks', ...
+            'MaxHausdorffToSelected_m','MinOverlapWithSelected', ...
+            'MaxAbsoluteLengthDifference_m','MaxAbsoluteLengthBias_percent', ...
+            'NGeometriesCompared'});
 
         writetable(Summary,fullfile(outDir,'BSR_summary.csv'));
+
+        QualityClasses = cell2table(qualityRows,'VariableNames',{ ...
+            'IdE','IdE_text','Name', ...
+            'ObservationalSupport_AD','ReconstructionStatus', ...
+            'CandidateUniqueness','FailureModes','FractionOnTRACE', ...
+            'FractionInferred', ...
+            'GraphTraceLength_m','ExportedPolylineLength_m', ...
+            'ExportedInferredLength_m','ExplicitGapLength_m', ...
+            'SyntheticPremergeTraceLength_m','ResidualJunctionLength_m', ...
+            'ImplicitJoinLength_m','GraphPathLength_m', ...
+            'GlobalExtentCoverage','NetworkTraceCoverage', ...
+            'MaximumGap_m','NumberArtificialGaps','TotalGap_m', ...
+            'BacktrackingFraction','FallbackUsed','FallbackEdgesUsedInBSR', ...
+            'LengthBalancePass','GeometryFlag','CandidateUniquenessBasis', ...
+            'NPrimaryEquivalentCandidates','NCompetitiveCandidates', ...
+            'NDistinctCompetitivePaths','SelectedCandidateID', ...
+            'SelectedCandidateRank','CompetitiveCandidateRanks', ...
+            'MaxHausdorffToSelected_m','MinOverlapWithSelected', ...
+            'MaxAbsoluteLengthDifference_m','MaxAbsoluteLengthBias_percent', ...
+            'NGeometriesCompared', ...
+            'NGapsChecked','NGapsIntersectingMappedTrace', ...
+            'NGapIntersections','NGapNonEndpointIntersections', ...
+            'AnyGapCrossesMappedTrace','ClassBasis'});
+
+        writetable(QualityClasses,fullfile(outDir,'BSR_quality_classes.csv'));
 
         % Write individual single-row summary CSVs when running in
         % multi-threshold sensitivity mode.
@@ -1640,18 +1869,6 @@ for iMaxGapScenario = 1:numel(maxGapValues_m)
                 rowTag = formatEventTag(eventSummary.IdE);
                 writetable(eventSummary,fullfile(outDir, ...
                     sprintf('BSR_summary_IdE_%s.csv',rowTag)));
-            end
-        end
-
-        % Optional post-processing quality classification if available on path.
-        if exist('assign_BSR_classes_from_final_lengths','file') == 2
-            try
-                assign_BSR_classes_from_final_lengths( ...
-                    outDir,fullfile(outDir,'BSR_quality_classes.csv'));
-            catch qualityError
-                warning('BSR:QualityTableFailed', ...
-                    ['BSR processing completed, but the optional quality ', ...
-                     'table could not be generated: %s'],qualityError.message);
             end
         end
     end
@@ -4919,11 +5136,22 @@ function BSR = assembleDynamicBSR( ...
     BSR.GapOutputStep_m = gapOutputStep_m;
 
     selectedEdgeIDs = states(:,1);
-    traceEdgeMask = edges.EdgeType(selectedEdgeIDs) == "TRACE" & ...
-        edges.IsObservedTrace(selectedEdgeIDs);
+    selectedTypes = edges.EdgeType(selectedEdgeIDs);
+    selectedObs = edges.IsObservedTrace(selectedEdgeIDs);
+    traceEdgeMask = selectedTypes == "TRACE" & selectedObs;
+    syntheticTraceEdgeMask = selectedTypes == "TRACE" & ~selectedObs;
+    explicitGapEdgeMask = selectedTypes == "GAP";
+    residualJunctionEdgeMask = selectedTypes == "JUNCTION";
+
     BSR.GraphPathLength_m = sum(edges.Length_m(selectedEdgeIDs));
     BSR.GraphTraceLength_m = ...
         sum(edges.Length_m(selectedEdgeIDs(traceEdgeMask)));
+    BSR.GraphSyntheticTraceLength_m = ...
+        sum(edges.Length_m(selectedEdgeIDs(syntheticTraceEdgeMask)));
+    BSR.GraphExplicitGapLength_m = ...
+        sum(edges.Length_m(selectedEdgeIDs(explicitGapEdgeMask)));
+    BSR.GraphResidualJunctionLength_m = ...
+        sum(edges.Length_m(selectedEdgeIDs(residualJunctionEdgeMask)));
     BSR.GraphNonTraceLength_m = ...
         BSR.GraphPathLength_m - BSR.GraphTraceLength_m;
 
@@ -5055,6 +5283,32 @@ function writeSelectionExplanation(filename,eventTag,best,selectionLog)
     fprintf(fid,'Mean turn: %.3f deg\n',best.MeanTurn_deg);
     fprintf(fid,'Backtracking: %.7f\n',best.BacktrackingFraction);
     fprintf(fid,'Travel time: %.6f\n',best.PathCost);
+    if isfield(best,'FractionOnRank1')
+        fprintf(fid,'Observed TRACE fraction (Eq. 5): %.6f\n',best.FractionOnRank1);
+    end
+    if isfield(best,'ObservationalSupport_AD')
+        fprintf(fid,'Observational-support class (A-D): %s\n',best.ObservationalSupport_AD);
+    end
+    if isfield(best,'ReconstructionStatus')
+        fprintf(fid,'Reconstruction status: %s\n',best.ReconstructionStatus);
+    end
+    if isfield(best,'CandidateUniqueness')
+        fprintf(fid,'Candidate uniqueness: %s\n',best.CandidateUniqueness);
+    end
+    if isfield(best,'FailureModes')
+        fprintf(fid,'Failure modes: %s\n',best.FailureModes);
+    end
+    if isfield(best,'LengthDecomposition') && isstruct(best.LengthDecomposition)
+        ld = best.LengthDecomposition;
+        fprintf(fid,'\nLENGTH ACCOUNTING (m)\n');
+        fprintf(fid,'Exported BSR length: %.3f\n',ld.ExportedPolylineLength_m);
+        fprintf(fid,'Observed TRACE length: %.3f\n',ld.ObservedTraceLength_m);
+        fprintf(fid,'Total inferred length: %.3f\n',ld.ExportedInferredLength_m);
+        fprintf(fid,'  Explicit GAP length: %.3f\n',ld.ExplicitGapLength_m);
+        fprintf(fid,'  Synthetic pre-merge TRACE length: %.3f\n',ld.SyntheticPremergeTraceLength_m);
+        fprintf(fid,'  Residual junction length: %.3f\n',ld.ResidualJunctionLength_m);
+        fprintf(fid,'  Implicit join length: %.3f\n',ld.ImplicitJoinLength_m);
+    end
 end
 
 function makeBSRDiagnosticFigure( ...
@@ -5079,20 +5333,25 @@ function makeBSRDiagnosticFigure( ...
     states = best.DirectedEdgeStates;
 
     hTrace = gobjects(1);
+    hSynth = gobjects(1);
     hGap = gobjects(1);
     traceDrawn = false;
+    synthDrawn = false;
     gapDrawn = false;
+    synthColor = [0.85 0.45 0.0];
 
     for i = 1:size(states,1)
         e = states(i,1);
         direction = states(i,2);
         [x,y,~,~] = orientedEdgeGeometry(edges,e,direction);
 
-        if edges.EdgeType(e) == "TRACE"
+        if edges.EdgeType(e) == "TRACE" && edges.IsObservedTrace(e)
             h = plot(x,y,'k-','LineWidth',bsrLineWidth);
             if ~traceDrawn
                 hTrace = h;
                 traceDrawn = true;
+            else
+                set(h,'HandleVisibility','off');
             end
         end
     end
@@ -5113,7 +5372,15 @@ function makeBSRDiagnosticFigure( ...
         direction = states(i,2);
         [x,y,~,~] = orientedEdgeGeometry(edges,e,direction);
 
-        if edges.EdgeType(e) == "GAP"
+        if edges.EdgeType(e) == "TRACE" && ~edges.IsObservedTrace(e)
+            h = plot(x,y,'-','Color',synthColor,'LineWidth',gapLineWidth);
+            if ~synthDrawn
+                hSynth = h;
+                synthDrawn = true;
+            else
+                set(h,'HandleVisibility','off');
+            end
+        elseif edges.EdgeType(e) == "GAP"
             h = plot(x,y,'r--','LineWidth',gapLineWidth);
             if ~gapDrawn
                 hGap = h;
@@ -5131,11 +5398,12 @@ function makeBSRDiagnosticFigure( ...
         75,'v','filled','MarkerFaceColor',[0.8 0.2 0.2]);
 
     title(sprintf(['Event %s - Backbone Surface Rupture\n' ...
-        'extent %.2f%% | trace %.2f%% | connections %d | ' ...
-        'max %.0f m | confidence %s'], ...
-        eventTag,100*best.GlobalExtentCoverage,100*best.Coverage, ...
-        best.NumberArtificialGaps, ...
-        best.MaximumGap_m,best.ReconstructionConfidence), ...
+        'extent %.2f%% | TRACE %.2f%% | explicit gaps %d (max %.0f m) | ' ...
+        'support %s | %s | %s'], ...
+        eventTag,100*best.GlobalExtentCoverage,100*best.FractionOnRank1, ...
+        best.NumberArtificialGaps,best.MaximumGap_m, ...
+        best.ObservationalSupport_AD,best.ReconstructionStatus, ...
+        best.CandidateUniqueness), ...
         'Interpreter','none');
 
     xlabel('Local X (m)');
@@ -5146,12 +5414,17 @@ function makeBSRDiagnosticFigure( ...
 
     if isgraphics(hTrace)
         handles(end+1) = hTrace;
-        labels{end+1} = 'Backbone Surface Rupture - Trace segments';
+        labels{end+1} = 'Backbone Surface Rupture - Observed trace segments';
+    end
+
+    if isgraphics(hSynth)
+        handles(end+1) = hSynth;
+        labels{end+1} = 'Backbone Surface Rupture - Synthetic pre-merge connector';
     end
 
     if isgraphics(hGap)
         handles(end+1) = hGap;
-        labels{end+1} = 'Backbone Surface Rupture - Artificial connection';
+        labels{end+1} = 'Backbone Surface Rupture - Explicit artificial connection';
     end
 
     handles(end+1) = hStart;
@@ -5201,8 +5474,10 @@ function makeDynamicCandidateFigures( ...
             e = c.DirectedEdgeStates(i,1);
             d = c.DirectedEdgeStates(i,2);
             [x,y,~,~] = orientedEdgeGeometry(edges,e,d);
-            if edges.EdgeType(e) == "TRACE"
+            if edges.EdgeType(e) == "TRACE" && edges.IsObservedTrace(e)
                 plot(x,y,'k-','LineWidth',1.5);
+            elseif edges.EdgeType(e) == "TRACE" && ~edges.IsObservedTrace(e)
+                plot(x,y,'-','Color',[0.85 0.45 0.0],'LineWidth',1.5);
             elseif edges.EdgeType(e) == "JUNCTION" && ...
                     edges.Length_m(e) <= 1.0
                 continue;
@@ -5291,8 +5566,10 @@ function makeTravelTimeScenarioFigures( ...
 
             [x,y,~,~] = orientedEdgeGeometry(edges,e,d);
 
-            if edges.EdgeType(e) == "TRACE"
+            if edges.EdgeType(e) == "TRACE" && edges.IsObservedTrace(e)
                 plot(x,y,'k-','LineWidth',1.5);
+            elseif edges.EdgeType(e) == "TRACE" && ~edges.IsObservedTrace(e)
+                plot(x,y,'-','Color',[0.85 0.45 0.0],'LineWidth',1.5);
             elseif edges.EdgeType(e) == "JUNCTION" && ...
                     edges.Length_m(e) <= 1.0
                 continue;
@@ -5585,25 +5862,411 @@ function [distance,t,projection] = pointSegmentProjection2D(point,a,b)
     distance = norm(point - projection);
 end
 
-function [confidence,geometryFlag] = ...
-    assignReconstructionConfidence( ...
-    globalExtentCoverage,traceCoverage,fractionOnRank1, ...
-    maximumConnection_m,backtrackingFraction)
-
-    if globalExtentCoverage < 0.90 || backtrackingFraction > 0.05
-        confidence = "D";
-    elseif maximumConnection_m > 10000 || ...
-            globalExtentCoverage < 0.95 || fractionOnRank1 < 0.60
-        confidence = "C";
-    elseif maximumConnection_m > 5000 || fractionOnRank1 < 0.80
-        confidence = "B";
+function classAD = assignObservationalSupportClass(fractionOnTrace,status)
+%ASSIGNOBSERVATIONALSUPPORTCLASS Assign automated A-D support class based
+% solely on the observed TRACE fraction of the exported BSR (Eq. 5).
+    if status == "NO_PATH" || ~isfinite(fractionOnTrace) || ...
+            fractionOnTrace < 0 || fractionOnTrace > 1 + 1e-8
+        classAD = "NOT_EVALUATED";
+    elseif fractionOnTrace >= 0.90
+        classAD = "A";
+    elseif fractionOnTrace >= 0.75
+        classAD = "B";
+    elseif fractionOnTrace >= 0.60
+        classAD = "C";
     else
-        confidence = "A";
+        classAD = "D";
+    end
+end
+
+function audit = auditGapTraceIntersections(allEdges,selectedStates,tolerance_m)
+%AUDITGAPTRACEINTERSECTIONS Non-destructive audit of selected explicit GAP
+% edges against all mapped observed Rank-1 TRACE edges.
+    audit = struct( ...
+        'NGapsChecked',0, ...
+        'NGapsIntersectingMappedTrace',0, ...
+        'NGapIntersections',0, ...
+        'NGapNonEndpointIntersections',0, ...
+        'AnyGapCrossesMappedTrace',0);
+
+    if isempty(selectedStates) || isempty(allEdges)
+        return;
     end
 
-    if traceCoverage < 0.50
-        geometryFlag = "LOW_TRACE_COVERAGE";
-    else
-        geometryFlag = "OK";
+    selectedEdgeIDs = selectedStates(:,1);
+    gapEdgeIDs = selectedEdgeIDs(allEdges.EdgeType(selectedEdgeIDs) == "GAP");
+    audit.NGapsChecked = numel(gapEdgeIDs);
+    if isempty(gapEdgeIDs)
+        return;
     end
+
+    observedTraceRows = find(allEdges.EdgeType == "TRACE" & ...
+        allEdges.IsObservedTrace);
+    if isempty(observedTraceRows)
+        return;
+    end
+    traceIndex = buildTraceSegmentIndex(allEdges,observedTraceRows);
+
+    endpointTol = max(tolerance_m,1.0);
+    for ig = 1:numel(gapEdgeIDs)
+        e = gapEdgeIDs(ig);
+        gx = allEdges.XGeom{e};
+        gy = allEdges.YGeom{e};
+        if numel(gx) < 2
+            continue;
+        end
+        [pts,hasOverlap] = indexedPolylineIntersectionPoints( ...
+            gx,gy,traceIndex,tolerance_m);
+        nPts = size(pts,1);
+        audit.NGapIntersections = audit.NGapIntersections + nPts;
+
+        if nPts > 0
+            dStart = hypot(pts(:,1) - gx(1),pts(:,2) - gy(1));
+            dEnd   = hypot(pts(:,1) - gx(end),pts(:,2) - gy(end));
+            nonEndpoint = (dStart > endpointTol) & (dEnd > endpointTol);
+            nNonEnd = nnz(nonEndpoint);
+        else
+            nNonEnd = 0;
+        end
+
+        if hasOverlap && nNonEnd == 0
+            nNonEnd = 1;
+        end
+
+        if nNonEnd > 0
+            audit.NGapsIntersectingMappedTrace = ...
+                audit.NGapsIntersectingMappedTrace + 1;
+            audit.NGapNonEndpointIntersections = ...
+                audit.NGapNonEndpointIntersections + nNonEnd;
+        end
+    end
+
+    audit.AnyGapCrossesMappedTrace = ...
+        double(audit.NGapNonEndpointIntersections > 0);
+end
+
+function diag = assessCandidateUniquenessInMemory( ...
+    candidates,allEdges,selectedID,minExtentForCompletion)
+%ASSESSCANDIDATEUNIQUENESSINMEMORY Two-stage competitive-pool uniqueness
+% assessment matching assign_BSR_classes_from_final_lengths.m (v1.0.3).
+    diag = struct( ...
+        'CandidateUniqueness',"NOT_EVALUATED", ...
+        'CandidateUniquenessBasis',"NOT_EVALUATED", ...
+        'NPrimaryEquivalentCandidates',0, ...
+        'NCompetitiveCandidates',0, ...
+        'NDistinctCompetitivePaths',0, ...
+        'SelectedCandidateRank',NaN, ...
+        'CompetitiveCandidateRanks',"", ...
+        'MaxHausdorffToSelected_m',NaN, ...
+        'MinOverlapWithSelected',NaN, ...
+        'MaxAbsoluteLengthDifference_m',NaN, ...
+        'MaxAbsoluteLengthBias_percent',NaN, ...
+        'NGeometriesCompared',0);
+
+    if isempty(candidates)
+        return;
+    end
+
+    ID = [candidates.CandidateID]';
+    R  = [candidates.CandidateRank]';
+    E  = [candidates.GlobalExtentCoverage]';
+    C  = [candidates.Coverage]';
+    NG = [candidates.NumberArtificialGaps]';
+    MG = [candidates.MaximumGap_m]';
+    TG = [candidates.TotalGap_m]';
+
+    finiteRows = isfinite(ID) & isfinite(R) & isfinite(E) & isfinite(C) & ...
+        isfinite(NG) & isfinite(MG) & isfinite(TG);
+    if ~any(finiteRows)
+        return;
+    end
+
+    candValid = candidates(finiteRows);
+    ID = ID(finiteRows); R = R(finiteRows); E = E(finiteRows); C = C(finiteRows);
+    NG = NG(finiteRows); MG = MG(finiteRows); TG = TG(finiteRows);
+
+    selectedRow = find(ID == selectedID,1,'first');
+    if isempty(selectedRow)
+        [~,selectedRow] = min(R);
+        selectedID = ID(selectedRow);
+    end
+    diag.SelectedCandidateRank = R(selectedRow);
+
+    complete = E >= minExtentForCompletion;
+    if any(complete)
+        active = complete;
+    else
+        active = E >= max(E) - 0.005;
+    end
+    if ~any(active)
+        return;
+    end
+
+    active = active & E >= max(E(active)) - 0.005;
+    active = active & C >= max(C(active)) - 0.005;
+    diag.NPrimaryEquivalentCandidates = nnz(active);
+    if diag.NPrimaryEquivalentCandidates == 0
+        return;
+    end
+
+    NGmin = min(NG(active));
+    MGmin = min(MG(active));
+    TGmin = min(TG(active));
+    competitive = active & NG <= NGmin + 1 & ...
+        MG <= MGmin + max(1000,0.05 * max(MGmin,1)) & ...
+        TG <= TGmin + max(1000,0.05 * max(TGmin,1));
+    competitive = competitive | (ID == selectedID);
+    diag.NCompetitiveCandidates = nnz(competitive);
+    if diag.NCompetitiveCandidates == 0
+        return;
+    end
+
+    compIdx = find(competitive);
+    diag.CompetitiveCandidateRanks = strjoin(string(sort(R(compIdx))),',');
+
+    signatures = strings(numel(compIdx),1);
+    selectedX = [];
+    selectedY = [];
+    selectedLength = NaN;
+    for k = 1:numel(compIdx)
+        ci = candValid(compIdx(k));
+        st = ci.DirectedEdgeStates;
+        if isempty(st)
+            signatures(k) = "EMPTY_PATH_" + string(ci.CandidateID);
+        else
+            signatures(k) = strjoin(string(st(:,1)) + "_" + ...
+                string(st(:,2)),"-");
+        end
+        if ci.CandidateID == selectedID
+            [selectedX,selectedY] = assembleCandidatePolylineForAudit( ...
+                allEdges,st);
+            selectedLength = computePolylineLengthForAudit( ...
+                selectedX,selectedY);
+        end
+    end
+
+    diag.NDistinctCompetitivePaths = numel(unique(signatures));
+    diag.CandidateUniquenessBasis = "METRICS_AND_DIRECTED_PATHS";
+    if diag.NDistinctCompetitivePaths == 1
+        diag.CandidateUniqueness = "UNIQUE_WITHIN_COMPETITIVE_POOL";
+    elseif diag.NDistinctCompetitivePaths > 1
+        diag.CandidateUniqueness = "AMBIGUOUS";
+    end
+
+    if ~isempty(selectedX) && numel(selectedX) >= 2 && ...
+            isfinite(selectedLength) && selectedLength > 0
+        altHausdorff = zeros(0,1);
+        altOverlap = zeros(0,1);
+        altLenDiff = zeros(0,1);
+        altLenBias = zeros(0,1);
+        for k = 1:numel(compIdx)
+            ci = candValid(compIdx(k));
+            if ci.CandidateID == selectedID
+                continue;
+            end
+            [xAlt,yAlt] = assembleCandidatePolylineForAudit( ...
+                allEdges,ci.DirectedEdgeStates);
+            if numel(xAlt) < 2
+                continue;
+            end
+            [h,ov] = computeCandidatePolylineDifference( ...
+                selectedX,selectedY,xAlt,yAlt);
+            Lalt = computePolylineLengthForAudit(xAlt,yAlt);
+            altHausdorff(end+1,1) = h; %#ok<AGROW>
+            altOverlap(end+1,1) = ov; %#ok<AGROW>
+            altLenDiff(end+1,1) = abs(Lalt - selectedLength); %#ok<AGROW>
+            altLenBias(end+1,1) = 100 * abs(Lalt - selectedLength) / selectedLength; %#ok<AGROW>
+        end
+        diag.NGeometriesCompared = numel(altHausdorff);
+        if diag.NGeometriesCompared > 0
+            diag.MaxHausdorffToSelected_m = max(altHausdorff);
+            diag.MinOverlapWithSelected = min(altOverlap);
+            diag.MaxAbsoluteLengthDifference_m = max(altLenDiff);
+            diag.MaxAbsoluteLengthBias_percent = max(altLenBias);
+            diag.CandidateUniquenessBasis = "METRICS_PATHS_AND_GEOMETRY";
+        end
+    end
+end
+
+function [X,Y] = assembleCandidatePolylineForAudit(edges,states)
+    X = zeros(0,1);
+    Y = zeros(0,1);
+    for i = 1:size(states,1)
+        e = states(i,1);
+        direction = states(i,2);
+        x = edges.XGeom{e};
+        y = edges.YGeom{e};
+        if direction ~= 1
+            x = flipud(x);
+            y = flipud(y);
+        end
+        if isempty(X)
+            use = 1:numel(x);
+        else
+            if hypot(X(end) - x(1),Y(end) - y(1)) < 1e-6
+                use = 2:numel(x);
+            else
+                use = 1:numel(x);
+            end
+        end
+        X = [X;x(use)]; %#ok<AGROW>
+        Y = [Y;y(use)]; %#ok<AGROW>
+    end
+end
+
+function L = computePolylineLengthForAudit(X,Y)
+    if numel(X) < 2
+        L = 0;
+    else
+        L = sum(hypot(diff(X),diff(Y)),'omitnan');
+    end
+end
+
+function [hausdorff,overlap] = computeCandidatePolylineDifference(X1,Y1,X2,Y2)
+    samplingStep_m = 50;
+    overlapTolerance_m = 100;
+    [x1,y1] = resamplePolylineForAudit(X1,Y1,samplingStep_m);
+    [x2,y2] = resamplePolylineForAudit(X2,Y2,samplingStep_m);
+    d12 = pointToPolylineDistanceForAudit(x1,y1,x2,y2);
+    d21 = pointToPolylineDistanceForAudit(x2,y2,x1,y1);
+    hausdorff = max([d12(:);d21(:)]);
+    overlap = 0.5 * (mean(d12 <= overlapTolerance_m) + ...
+        mean(d21 <= overlapTolerance_m));
+end
+
+function [Xq,Yq] = resamplePolylineForAudit(X,Y,step_m)
+    X = X(:); Y = Y(:);
+    if numel(X) < 2
+        Xq = X; Yq = Y; return;
+    end
+    cumulative = [0;cumsum(hypot(diff(X),diff(Y)))];
+    [cumulative,ia] = unique(cumulative,'stable');
+    X = X(ia); Y = Y(ia);
+    if numel(cumulative) < 2 || cumulative(end) <= 0
+        Xq = X; Yq = Y; return;
+    end
+    query = (0:step_m:cumulative(end))';
+    if query(end) < cumulative(end)
+        query(end+1,1) = cumulative(end);
+    end
+    Xq = interp1(cumulative,X,query,'linear');
+    Yq = interp1(cumulative,Y,query,'linear');
+end
+
+function d = pointToPolylineDistanceForAudit(PX,PY,X,Y)
+    PX = PX(:); PY = PY(:);
+    d2 = inf(size(PX));
+    for i = 1:numel(X) - 1
+        x1 = X(i); y1 = Y(i); vx = X(i+1) - x1; vy = Y(i+1) - y1;
+        denom = vx*vx + vy*vy;
+        if denom <= 0, continue; end
+        t = ((PX - x1)*vx + (PY - y1)*vy) / denom;
+        t = max(0,min(1,t));
+        dx = PX - (x1 + t*vx); dy = PY - (y1 + t*vy);
+        d2 = min(d2,dx.*dx + dy.*dy);
+    end
+    d = sqrt(d2);
+end
+
+function s = buildFailureModesFlags(status,fObs,extent,coverage,maxGap, ...
+        backtracking,fallbackUsed,fallbackEdgesUsed,lengthBalancePass, ...
+        geometryFlag,candidateUniqueness,anyGapCrossesMappedTrace)
+    flags = strings(0,1);
+    if status == "NO_PATH"
+        flags(end+1) = "NO_PATH";
+    elseif status == "PARTIAL" || (isfinite(extent) && extent < 0.98)
+        flags(end+1) = "PARTIAL_GLOBAL_EXTENT";
+    end
+    if status ~= "NO_PATH"
+        if ~isfinite(fObs)
+            flags(end+1) = "NO_TRACE_SUPPORT_METRIC";
+        elseif fObs < 0.60
+            flags(end+1) = "LOW_TRACE_SUPPORT";
+        end
+    end
+    if isfinite(coverage) && coverage < 0.50
+        flags(end+1) = "LOW_NETWORK_COVERAGE";
+    end
+    if isfinite(maxGap)
+        if maxGap > 10000
+            flags(end+1) = "VERY_LARGE_ARTIFICIAL_GAP";
+        elseif maxGap > 5000
+            flags(end+1) = "LARGE_ARTIFICIAL_GAP";
+        end
+    end
+    if isfinite(backtracking) && backtracking > 0.05
+        flags(end+1) = "HIGH_BACKTRACKING";
+    end
+    if isfinite(fallbackUsed) && fallbackUsed ~= 0
+        flags(end+1) = "CONNECTIVITY_FALLBACK_USED";
+    end
+    if isfinite(fallbackEdgesUsed) && fallbackEdgesUsed > 0
+        flags(end+1) = "FALLBACK_EDGE_USED_IN_BSR";
+    end
+    if isfinite(lengthBalancePass) && lengthBalancePass == 0
+        flags(end+1) = "LENGTH_BALANCE_FAIL";
+    end
+    if geometryFlag == "LOW_TRACE_COVERAGE"
+        flags(end+1) = "LOW_TRACE_COVERAGE_FLAG";
+    end
+    if isfinite(anyGapCrossesMappedTrace) && anyGapCrossesMappedTrace ~= 0
+        flags(end+1) = "GAP_CROSSES_MAPPED_TRACE";
+    end
+    if status ~= "NO_PATH"
+        if candidateUniqueness == "AMBIGUOUS"
+            flags(end+1) = "CANDIDATE_AMBIGUITY";
+        elseif candidateUniqueness == "NOT_EVALUATED"
+            flags(end+1) = "CANDIDATE_ANALYSIS_NOT_EVALUATED";
+        end
+    end
+    if isempty(flags)
+        s = "NONE_RECORDED";
+    else
+        s = strjoin(flags,";");
+    end
+end
+
+
+function [summaryRows,qualityRows] = appendInvalidInputRows( ...
+    summaryRows,qualityRows,eventID,eventInfo,reasonFlag)
+%APPENDINVALIDINPUTROWS Log events with missing or degenerate input geometry
+% into BSR_summary.csv and BSR_quality_classes.csv with INVALID_INPUT status.
+    infoRow = eventInfo(string(eventInfo.IdE) == string(eventID),:);
+    mwVal = NaN;
+    kinVal = "";
+    nameVal = "";
+    if ~isempty(infoRow)
+        mwVal = infoRow.Mw(1);
+        kinVal = infoRow.Kinematics(1);
+        nameVal = infoRow.Name(1);
+    end
+
+    flags = "INVALID_INPUT;" + string(reasonFlag);
+
+    summaryRows(end+1,:) = { ...
+        eventID,nameVal,mwVal,kinVal, ...
+        0,0,0,0,0, ...
+        0,NaN,false,false,"INVALID_INPUT",0,0,0, ...
+        NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN, ...
+        NaN,NaN,NaN,NaN,NaN,NaN,NaN,false,NaN, ...
+        "NOT_EVALUATED","NOT_EVALUATED","INVALID_INPUT", ...
+        "NOT_EVALUATED",flags,"INVALID_INPUT", ...
+        NaN,NaN,NaN, ...
+        false,0,false,0,0,0,0, ...
+        NaN,NaN,NaN,NaN,NaN,NaN, ...
+        NaN,NaN,NaN,NaN,NaN,NaN,NaN, ...
+        NaN,NaN,NaN,NaN, ...
+        0,0,0,0,0, ...
+        "INVALID_INPUT",0,0,0,NaN,"",NaN,NaN,NaN,NaN,0}; %#ok<AGROW>
+
+    qualityRows(end+1,:) = { ...
+        eventID,string(eventID),nameVal, ...
+        "NOT_EVALUATED","INVALID_INPUT","NOT_EVALUATED", ...
+        flags,NaN,NaN, ...
+        NaN,NaN,NaN,NaN,NaN,NaN,NaN,NaN, ...
+        NaN,NaN,NaN,NaN,NaN,NaN, ...
+        0,0,NaN,"INVALID_INPUT", ...
+        "INVALID_INPUT",0,0,0,NaN,NaN,"", ...
+        NaN,NaN,NaN,NaN,0, ...
+        0,0,0,0,0,"FRACTION_ON_TRACE_ONLY"}; %#ok<AGROW>
 end
